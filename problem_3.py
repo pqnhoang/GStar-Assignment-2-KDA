@@ -49,8 +49,7 @@ def _chunk_state_forward(
 
         # --- STUDENT IMPLEMENTATION REQUIRED: P3.STATE.UPDATE ---
         # Accumulate K.T @ V into the FP32 chunk boundary state.
-        # TODO: replace this assertion with your implementation.
-        tl.static_assert(False, "P3.STATE.UPDATE: implement this subpart")
+        state += tl.dot(tl.trans(k.to(tl.float32)), v.to(tl.float32))
         # --- END OF STUDENT IMPLEMENTATION ---
 
         tl.store(tile_ptrs(States, state_row_base + (chunk + 1) * HEAD_DIM, key_offsets, value_offsets, VALUE_DIM), state)
@@ -74,7 +73,8 @@ def _chunk_output_forward(
     inter = tl.zeros([CHUNK, BLOCK_V], tl.float32)
     scores = tl.zeros([CHUNK, CHUNK], tl.float32)
 
-    for key_block in range(HEAD_DIM // BLOCK_K):
+    # At most two key tiles: pipelining buys nothing, and 3 FP32 stages overflow 99 KB shared memory on sm_89.
+    for key_block in tl.range(HEAD_DIM // BLOCK_K, num_stages=1):
         key_offsets = key_block * BLOCK_K + tl.arange(0, BLOCK_K)
         q = tl.load(tile_ptrs(Q, batch_head * seq_len, rows, key_offsets, HEAD_DIM)) * scale
         k = tl.load(tile_ptrs(K, batch_head * seq_len, rows, key_offsets, HEAD_DIM))
@@ -82,20 +82,21 @@ def _chunk_output_forward(
 
         # --- STUDENT IMPLEMENTATION REQUIRED: P3.OUTPUT.PRODUCTS ---
         # Accumulate inter [C,BLOCK_V] and scores [C,C] across key tiles.
-        # TODO: replace this assertion with your implementation.
-        tl.static_assert(False, "P3.OUTPUT.PRODUCTS: implement this subpart")
+        q = q.to(tl.float32)
+        k = k.to(tl.float32)
+        inter += tl.dot(q, state)
+        scores += tl.dot(q, tl.trans(k))
         # --- END OF STUDENT IMPLEMENTATION ---
 
     # --- STUDENT IMPLEMENTATION REQUIRED: P3.OUTPUT.MASK ---
     # Apply an inclusive lower-triangular mask; masked scores are ZERO.
-    # TODO: replace this assertion with your implementation.
-    tl.static_assert(False, "P3.OUTPUT.MASK: implement this subpart")
+    causal = chunk_offsets[:, None] >= chunk_offsets[None, :]
+    scores = tl.where(causal, scores, 0.0)
     # --- END OF STUDENT IMPLEMENTATION ---
 
     # --- STUDENT IMPLEMENTATION REQUIRED: P3.OUTPUT.COMBINE ---
     # Combine inter-chunk reads and intra-chunk weighted values.
-    # TODO: replace this assertion with your implementation.
-    tl.static_assert(False, "P3.OUTPUT.COMBINE: implement this subpart")
+    out = inter + tl.dot(scores, v.to(tl.float32))
     # --- END OF STUDENT IMPLEMENTATION ---
 
     tl.store(tile_ptrs(Out, batch_head * seq_len, rows, value_offsets, VALUE_DIM), out.to(Out.dtype.element_ty))
