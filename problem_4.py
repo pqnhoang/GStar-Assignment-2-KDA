@@ -53,13 +53,13 @@ def _recurrent_forward(
         # --- STUDENT IMPLEMENTATION REQUIRED: P4.RECURRENT.UPDATE ---
         # Decay rows of state with exp(gate), then add the association.
         # TODO: replace this assertion with your implementation.
-        tl.static_assert(False, "P4.RECURRENT.UPDATE: implement this subpart")
+        state = state * tl.exp(gate)[:, None] + k[:, None] * v[None, :]
         # --- END OF STUDENT IMPLEMENTATION ---
 
         # --- STUDENT IMPLEMENTATION REQUIRED: P4.RECURRENT.READ ---
         # Read the updated state; q already includes scale.
         # TODO: replace this assertion with your implementation.
-        tl.static_assert(False, "P4.RECURRENT.READ: implement this subpart")
+        out = tl.sum(q[:, None] * state, axis=0)
         # --- END OF STUDENT IMPLEMENTATION ---
 
         tl.store(out_ptrs + t * VALUE_DIM, out.to(Out.dtype.element_ty))
@@ -79,7 +79,9 @@ def _chunk_cumsum(X, Out, seq_len, DIM: tl.constexpr, CHUNK: tl.constexpr, BLOCK
     # --- STUDENT IMPLEMENTATION REQUIRED: P4.SCAN.PREFIX ---
     # Compute the inclusive FP32 prefix along tokens and store it at the supplied pointers.
     # TODO: replace this assertion with your implementation.
-    tl.static_assert(False, "P4.SCAN.PREFIX: implement this subpart")
+    prefix = tl.cumsum(x, axis=0)                                          # [C, BLOCK_D], fp32
+    tl.store(tile_ptrs(Out, batch_head * seq_len, rows, cols, DIM), prefix)
+
     # --- END OF STUDENT IMPLEMENTATION ---
 
 
@@ -100,7 +102,7 @@ def _chunk_state_forward(
     state_row_base = batch_head * (num_chunks + 1) * HEAD_DIM
     state = tl.load(tile_ptrs(States, state_row_base, key_offsets, value_offsets, VALUE_DIM))
 
-    for chunk in range(num_chunks):
+    for chunk in tl.range(num_chunks, num_stages=2):
         rows = chunk * CHUNK + chunk_offsets
         k = tl.load(tile_ptrs(K, batch_head * seq_len, rows, key_offsets, HEAD_DIM))
         v = tl.load(tile_ptrs(V, batch_head * seq_len, rows, value_offsets, VALUE_DIM))
@@ -109,14 +111,12 @@ def _chunk_state_forward(
 
         # --- STUDENT IMPLEMENTATION REQUIRED: P4.STATE.EXIT_KEYS ---
         # Set k_decayed [C,BLOCK_K], transforming writes to chunk exit.
-        # TODO: replace this assertion with your implementation.
-        tl.static_assert(False, "P4.STATE.EXIT_KEYS: implement this subpart")
+        k_decayed = k.to(tl.float32) * tl.exp(chunk_decay[None, :] - gate_cumsum)
         # --- END OF STUDENT IMPLEMENTATION ---
 
         # --- STUDENT IMPLEMENTATION REQUIRED: P4.STATE.UPDATE ---
         # Decay entry state and add exit-decayed associations.
-        # TODO: replace this assertion with your implementation.
-        tl.static_assert(False, "P4.STATE.UPDATE: implement this subpart")
+        state = state * tl.exp(chunk_decay)[:, None] + tl.dot(tl.trans(k_decayed), v.to(tl.float32))
         # --- END OF STUDENT IMPLEMENTATION ---
 
         tl.store(tile_ptrs(States, state_row_base + (chunk + 1) * HEAD_DIM, key_offsets, value_offsets, VALUE_DIM), state)
@@ -141,8 +141,7 @@ def _chunk_output_forward(
 
     # --- STUDENT IMPLEMENTATION REQUIRED: P4.OUTPUT.LOCAL ---
     # Set out [C,BLOCK_V] from the supplied already-scaled local scores.
-    # TODO: replace this assertion with your implementation.
-    tl.static_assert(False, "P4.OUTPUT.LOCAL: implement this subpart")
+    out = tl.dot(scores, v.to(tl.float32))
     # --- END OF STUDENT IMPLEMENTATION ---
 
     for key_block in range(HEAD_DIM // BLOCK_K):
@@ -154,7 +153,7 @@ def _chunk_output_forward(
         # --- STUDENT IMPLEMENTATION REQUIRED: P4.OUTPUT.ENTRY ---
         # Add the entry-state read, with per-channel entry decay.
         # TODO: replace this assertion with your implementation.
-        tl.static_assert(False, "P4.OUTPUT.ENTRY: implement this subpart")
+        out += tl.dot(q.to(tl.float32) * tl.exp(gate_cumsum), state)
         # --- END OF STUDENT IMPLEMENTATION ---
 
     tl.store(tile_ptrs(Out, batch_head * seq_len, rows, value_offsets, VALUE_DIM), out.to(Out.dtype.element_ty))
